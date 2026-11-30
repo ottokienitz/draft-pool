@@ -2571,7 +2571,7 @@ Supports:
         function stripCubeCard(c) {
             return {
                 name: c.name, colors: c.colors || [], type_line: c.type_line || '',
-                cmc: c.cmc || 0, elo: c.elo ?? null, oracle_text: c.oracle_text || '',
+                cmc: Number(c.cmc) || 0, elo: c.elo ?? null, oracle_text: c.oracle_text || '',
                 mana_cost: c.mana_cost || '',
                 flavor_text: c.flavor_text || '', rarity: c.rarity || '',
                 image_small: c.image_small || '', image_normal: c.image_normal || '',
@@ -3042,7 +3042,7 @@ Supports:
                         name: card.name || card.details?.name || 'Unknown',
                         colors: card.colors || card.details?.colors || [],
                         type_line: card.type_line || card.details?.type || '',
-                        cmc: card.cmc ?? card.details?.cmc ?? 0,
+                        cmc: Number(card.cmc ?? card.details?.cmc) || 0,   // CubeCobra sometimes sends strings — coerce or sums concatenate
                         elo: elo,
                         oracle_text: card.oracle_text || card.details?.oracle_text || '',
                         mana_cost: card.mana_cost || card.details?.mana_cost || '',
@@ -3138,7 +3138,7 @@ Supports:
                     name: card.name,
                     colors: card.colors || [],
                     type_line: card.type_line || '',
-                    cmc: card.cmc || 0,
+                    cmc: Number(card.cmc) || 0,
                     elo: null,  // Scryfall doesn't have ELO
                     oracle_text: card.oracle_text || card.card_faces?.[0]?.oracle_text || '',
                     mana_cost: card.mana_cost || card.card_faces?.[0]?.mana_cost || '',
@@ -5258,6 +5258,71 @@ Respond with ONLY this JSON (no markdown, no extra text):
         const BASIC_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
         let exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
 
+        /* ---- Basics as real cards: once suggested (or stepped), basic lands
+           materialize in the pool columns with proper art, so the deck you see
+           IS the deck you export. They're synthetic display objects — never
+           added to the drafted pool data, so the export (which appends basics
+           as text lines) can't double-count them. ---- */
+        const BASIC_ART = {};   // 'W'.. -> { image_normal, image_small }
+
+        // Pinned printings: the Kamigawa Neon Dynasty ukiyo-e full-art basics.
+        // Each fetch tells us which basic it is by name, so the mapping can't
+        // be wrong; if a pinned fetch fails, fall back to Scryfall's default print.
+        const BASIC_PINS = ['neo/293', 'neo/295', 'neo/297', 'neo/299', 'neo/301'];
+        const NAME_TO_LETTER = { Plains: 'W', Island: 'U', Swamp: 'B', Mountain: 'R', Forest: 'G' };
+
+        function registerBasicArt(d) {
+            const L = NAME_TO_LETTER[d.name];
+            if (!L || BASIC_ART[L]) return;
+            BASIC_ART[L] = {
+                image_normal: d.image_uris?.normal || '',
+                image_small: d.image_uris?.small || ''
+            };
+            if (!cardDataCache[d.name]) cardDataCache[d.name] = { image: BASIC_ART[L].image_normal, type_line: d.type_line || 'Basic Land' };
+            if (totalBasics() > 0) renderPoolPanel(lastPoolCards);   // art arrived — repaint
+        }
+
+        function ensureBasicArt() {
+            BASIC_PINS.forEach(async pin => {
+                try {
+                    const r = await fetch('https://api.scryfall.com/cards/' + pin);
+                    if (r.ok) { registerBasicArt(await r.json()); return; }
+                } catch (e) {}
+                // Pin unreachable — any current printing beats a blank frame
+                try {
+                    const missing = ['W', 'U', 'B', 'R', 'G'].find(L => !BASIC_ART[L]);
+                    if (!missing) return;
+                    const r2 = await fetch('https://api.scryfall.com/cards/named?exact=' + BASIC_NAMES[missing]);
+                    if (r2.ok) registerBasicArt(await r2.json());
+                } catch (e) {}
+            });
+        }
+
+        function basicCardObjs() {
+            const out = [];
+            ['W', 'U', 'B', 'R', 'G'].forEach(L => {
+                const art = BASIC_ART[L] || {};
+                for (let i = 0; i < (exportBasics[L] || 0); i++) {
+                    out.push({
+                        name: BASIC_NAMES[L], colors: [], cmc: 0, elo: null,
+                        type_line: 'Basic Land — ' + BASIC_NAMES[L],
+                        image_normal: art.image_normal || '', image_small: art.image_small || '',
+                        _basic: L
+                    });
+                }
+            });
+            return out;
+        }
+
+        function builderRemoveBasic(L) {
+            exportBasics[L] = Math.max(0, (exportBasics[L] || 0) - 1);
+            const el = document.getElementById('bld' + L);
+            if (el) el.value = exportBasics[L];
+            const em = document.getElementById('basic' + L);
+            if (em) em.value = exportBasics[L];
+            renderPoolPanel(lastPoolCards);
+        }
+
         function basicsLines() {
             return ['W', 'U', 'B', 'R', 'G']
                 .filter(c => exportBasics[c] > 0)
@@ -5711,7 +5776,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             packDraft.fixedPool = fixedPoolOn && !!draftPool;
             packDraft.drawnNames = pool.map(c => c.name);
 
-            sideboardNames = new Set(); mvOverrides = new Map();
+            sideboardNames = new Set(); mvOverrides = new Map(); exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             document.getElementById('draftSetup').style.display = 'none';
             document.getElementById('draftBoard').classList.remove('active');
             document.getElementById('packBoard').classList.add('active'); document.body.classList.add('pack-active');
@@ -5947,14 +6012,17 @@ Respond with ONLY this JSON (no markdown, no extra text):
             lastPoolCards = cards;
             const deck = cards.filter(c => !sideboardNames.has(c.name));
             const sb = cards.filter(c => sideboardNames.has(c.name));
+            // Suggested basics join the DISPLAY (count, curve, columns) but never
+            // the underlying pool — the export appends them as text on its own.
+            const deckDisplay = totalBasics() > 0 ? deck.concat(basicCardObjs()) : deck;
 
-            document.getElementById('poolCount').textContent = deck.length;
+            document.getElementById('poolCount').textContent = deckDisplay.length;
 
             // Mana curve from the maindeck, stacked by color so it encodes the deck's color map.
             // 8 buckets (0..7+) to line up 1:1 with the deck columns below.
             const buckets = Array.from({ length: 8 }, () => ({}));
             const totals = [0, 0, 0, 0, 0, 0, 0, 0];
-            deck.forEach(c => {
+            deckDisplay.forEach(c => {
                 const cmc = effMv(c);   // respects curve-shaping overrides
                 const cls = getColorClass(c.colors, c.type_line);
                 buckets[cmc][cls] = (buckets[cmc][cls] || 0) + 1;
@@ -5968,11 +6036,11 @@ Respond with ONLY this JSON (no markdown, no extra text):
             const ds = document.getElementById('deckStats');
             if (ds) {
                 const isLandC = c => (c.type_line || '').toLowerCase().includes('land');
-                const spells = deck.filter(c => !isLandC(c));
-                const landN = deck.length - spells.length;
+                const spells = deckDisplay.filter(c => !isLandC(c));
+                const landN = deckDisplay.length - spells.length;
                 const creatures = spells.filter(c => (c.type_line || '').toLowerCase().includes('creature')).length;
                 const noncreature = spells.length - creatures;
-                ds.innerHTML = deck.length
+                ds.innerHTML = deckDisplay.length
                     ? `${creatures} creature${creatures !== 1 ? 's' : ''} · ${noncreature} noncreature spell${noncreature !== 1 ? 's' : ''} · ${landN} land${landN !== 1 ? 's' : ''}`
                     : '';
             }
@@ -5984,7 +6052,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             }).join('');
 
             const mode = document.getElementById('poolSort')?.value || 'cmc';
-            document.getElementById('poolMini').innerHTML = poolBodyHTML(deck, mode, 'demote');
+            document.getElementById('poolMini').innerHTML = poolBodyHTML(deckDisplay, mode, 'demote');
 
             // Sideboard
             const sbArea = document.getElementById('sideboardArea');
@@ -6029,6 +6097,11 @@ Respond with ONLY this JSON (no markdown, no extra text):
         // Image-based deck card (overlapping stacks in the deck columns).
         function deckCardHTML(c, action, movable = false) {
             const safe = c.name.replace(/'/g, "\\'");
+            if (c._basic) {
+                const bimg = c.image_normal || c.image_small || '';
+                const binner = bimg ? `<img src="${bimg}" alt="${c.name}" loading="lazy" decoding="async">` : `<div class="dc-noimg">${c.name}</div>`;
+                return `<div class="deck-card" onmouseenter="showCardPreview('${safe}')" onmouseleave="hideCardPreview()">${binner}<span class="dc-move" title="Remove one ${c.name}" onclick="event.stopPropagation(); builderRemoveBasic('${c._basic}')">−</span></div>`;
+            }
             // Full-res art: pool cards can stretch to ~400px in 3-column color
             // sort (and retina doubles the pixel demand), so the 146px small
             // image blurs. `normal` (488px) covers every case; it lazy-loads
@@ -6156,6 +6229,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             const cards = builderCards();
             if (!cards.length) { showToast('Nothing to build with yet.', 'info'); return; }
             builderActive = true;
+            ensureBasicArt();
             if (podActive) builderReturn = () => renderPodDraft();
             else if (liveActive) builderReturn = () => renderLiveDraft();
             else builderReturn = () => renderPackComplete();
@@ -6226,12 +6300,15 @@ Respond with ONLY this JSON (no markdown, no extra text):
             return out;
         }
 
-        // Karsten's land-count deduction: cheap draw and mana ramp let you shave
-        // lands. Crude oracle-text sniff, capped so one misread can't distort much.
+        // Karsten's land-count deduction: cheap draw and small mana producers let
+        // you shave lands (−0.28 each; Reid Duke's 7-dork, 15-land green cube deck
+        // sits almost exactly on that line). Free rocks and landcyclers are NOT
+        // counted here — they get full land credit below instead.
         function cheapDrawRampCount(cards) {
             return cards.filter(c =>
                 !(c.type_line || '').toLowerCase().includes('land') &&
-                (c.cmc || 0) <= 2 &&
+                (Number(c.cmc) || 0) > 0 && (Number(c.cmc) || 0) <= 2 &&
+                !/landcycling/i.test(c.oracle_text || '') &&
                 /draw a card|add \{|create a treasure token/i.test(c.oracle_text || '')
             ).length;
         }
@@ -6242,14 +6319,26 @@ Respond with ONLY this JSON (no markdown, no extra text):
             const isLand = c => (c.type_line || '').toLowerCase().includes('land');
             const spells = main.filter(c => !isLand(c));
             const landsMain = main.length - spells.length;
-            const avgMV = spells.length ? spells.reduce((a, c) => a + (c.cmc || 0), 0) / spells.length : 0;
+            const mv = c => Number(c.cmc) || 0;
+            const avgMV = spells.length ? spells.reduce((a, c) => a + mv(c), 0) / spells.length : 0;
             const cheap = Math.min(6, cheapDrawRampCount(spells));
+            // Vintage-cube "effective land" credits (Reid Duke's source accounting,
+            // Karsten's MDFC fractions): a free on-color rock ≈ a land, a landcycler
+            // ≈ ¾ of one, an MDFC with a land back ≈ ½.
+            const moxen = spells.filter(c => mv(c) === 0 && /\{T\}: Add/i.test(c.oracle_text || '')).length;
+            const cyclers = spells.filter(c => /landcycling/i.test(c.oracle_text || '')).length;
+            const mdfcLands = spells.filter(c => c.back_oracle && /\{T\}: Add/i.test(c.back_oracle)).length;
+            const landCredit = moxen * 1.0 + cyclers * 0.75 + mdfcLands * 0.5;
             // Frank Karsten's 60-card regression — lands = 19.59 + 1.90·MV − 0.28·cheap —
             // scaled to a 40-card deck (×2/3). At MV 3.0 this lands on the classic 17;
-            // the folk 16/17/18 rule falls out of it as the rounded special cases.
+            // Reid's cube range (15 lean … 18 heavy, beyond is extreme) caps it.
             const raw = (40 / 60) * (19.59 + 1.90 * avgMV) - 0.28 * cheap;
-            const suggestedLands = Math.max(15, Math.min(19, Math.round(raw)));
-            return { main, spells: spells.length, landsMain, avgMV, cheap, raw, suggestedLands, spellTarget: 40 - suggestedLands };
+            const suggestedLands = Math.max(15, Math.min(18, Math.round(raw)));
+            const suggestedBasics = Math.max(0, Math.round(suggestedLands - landsMain - landCredit));
+            return { main, spells: spells.length, landsMain, avgMV, cheap, raw,
+                     moxen, cyclers, mdfcLands, landCredit,
+                     suggestedLands, suggestedBasics,
+                     spellTarget: 40 - landsMain - suggestedBasics };
         }
 
         function updateBuilderPanel() {
@@ -6261,12 +6350,20 @@ Respond with ONLY this JSON (no markdown, no extra text):
             const stats = document.getElementById('bldStats');
             if (stats) stats.textContent = `${n.spells} spells · ${n.landsMain} drafted land${n.landsMain === 1 ? '' : 's'} · avg MV ${n.avgMV.toFixed(2)}`;
             const guide = document.getElementById('bldGuidance');
-            if (guide) guide.innerHTML =
-                `Karsten's formula on your deck — avg MV <strong>${n.avgMV.toFixed(2)}</strong>${n.cheap ? `, ${n.cheap} cheap draw/ramp` : ''} — says <strong>${n.suggestedLands} lands</strong> ` +
-                `(${n.raw.toFixed(1)} raw) in a 40-card deck, so aim for <strong>${n.spellTarget} spells</strong>.` +
-                (n.spells > n.spellTarget ? ` You're <strong>${n.spells - n.spellTarget} over</strong>: drag cuts to the sideboard below.` :
-                 n.spells < n.spellTarget ? ` You have room for ${n.spellTarget - n.spells} more spell${n.spellTarget - n.spells === 1 ? '' : 's'}.` : ' Spell count is on target.') +
-                `<div style="margin-top:6px; color:#9ab; font-size:0.76rem;">Splits follow mana symbols, not card colors, and any splash gets at least 3 sources. Arena Bo1's hand smoother favors shaving a land; 17Lands-style data mildly backs 16 there.</div>`;
+            if (guide) {
+                const credits = [];
+                if (n.moxen) credits.push(`${n.moxen} free rock${n.moxen === 1 ? '' : 's'} (≈1 land each)`);
+                if (n.cyclers) credits.push(`${n.cyclers} landcycler${n.cyclers === 1 ? '' : 's'} (≈¾)`);
+                if (n.mdfcLands) credits.push(`${n.mdfcLands} MDFC land back${n.mdfcLands === 1 ? '' : 's'} (≈½)`);
+                guide.innerHTML =
+                    `Karsten's formula on your deck — avg MV <strong>${n.avgMV.toFixed(2)}</strong>${n.cheap ? `, ${n.cheap} cheap draw/ramp` : ''} — says <strong>${n.suggestedLands} mana sources</strong> ` +
+                    `(${n.raw.toFixed(1)} raw) in a 40-card deck.` +
+                    (credits.length ? ` Your spells already carry <strong>≈${n.landCredit.toFixed(1)}</strong> of them: ${credits.join(', ')}.` : '') +
+                    ` With ${n.landsMain} drafted land${n.landsMain === 1 ? '' : 's'}, that means <strong>${n.suggestedBasics} basics</strong> and <strong>${n.spellTarget} spells</strong>.` +
+                    (n.spells > n.spellTarget ? ` You're <strong>${n.spells - n.spellTarget} over</strong>: drag cuts to the sideboard below.` :
+                     n.spells < n.spellTarget ? ` You have room for ${n.spellTarget - n.spells} more spell${n.spellTarget - n.spells === 1 ? '' : 's'}.` : ' Spell count is on target.') +
+                    `<div style="margin-top:6px; color:#9ab; font-size:0.76rem;">Splits follow mana symbols, not card colors; any splash gets at least 3 sources. Arena Bo1's hand smoother favors shaving a land; 17Lands-style data mildly backs 16 there.</div>`;
+            }
             const math = document.getElementById('bldMath');
             if (math) {
                 const verdict = total === 40 ? ' <strong style="color:#7fe09a;">= 40 ✓</strong>'
@@ -6303,7 +6400,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         // Draftmancer-lineage builders both bake in that minimum.
         function builderSuggestLands() {
             const n = builderNumbers();
-            const need = Math.max(0, n.suggestedLands - n.landsMain);
+            const need = n.suggestedBasics;
             const counts = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             n.main.forEach(c => { const p = manaPips(c); ['W', 'U', 'B', 'R', 'G'].forEach(col => { counts[col] += p[col]; }); });
             const totalPips = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -6332,7 +6429,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             exportBasics = out;
             ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('bld' + c); if (el) el.value = out[c]; });
             updateBuilderPanel();
-            showToast(need > 0 ? `${need} basics for a ${n.suggestedLands}-land deck — tweak the split as you like.` : 'Your drafted lands already cover the suggested count.', 'success');
+            showToast(need > 0 ? `${need} basics toward ${n.suggestedLands} mana sources — tweak the split as you like.` : 'Your drafted lands and rocks already cover the suggested sources.', 'success');
         }
 
         function setBuilderFmt(f) {
@@ -6458,7 +6555,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             };
             packDraft.fixedPool = fixedPoolOn && !!draftPool;
             packDraft.drawnNames = pool.map(c => c.name);
-            mnStage = []; mnStageKey = ''; sideboardNames = new Set(); mvOverrides = new Map();
+            mnStage = []; mnStageKey = ''; sideboardNames = new Set(); mvOverrides = new Map(); exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             document.getElementById('draftSetup').style.display = 'none';
             document.getElementById('draftBoard').classList.remove('active');
             document.getElementById('packBoard').classList.add('active'); document.body.classList.add('pack-active');
@@ -6650,7 +6747,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         function goLiveMinneapolis() {
             if (!roomCode) { showToast('Create or join a room first', 'error'); return; }
             liveActive = true;
-            mnStage = []; mnStageKey = ''; sideboardNames = new Set(); mvOverrides = new Map();
+            mnStage = []; mnStageKey = ''; sideboardNames = new Set(); mvOverrides = new Map(); exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             packDraft = { active: true, format: 'minneapolis-live' };  // makes the rotisserie updateUI() bow out
             liveRef = db.ref('live/' + roomCode);
 
@@ -6745,7 +6842,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                     if (seen.has(c.name)) return;
                     seen.add(c.name);
                     cardList.push({
-                        name: c.name, colors: c.colors || [], cmc: c.cmc || 0,
+                        name: c.name, colors: c.colors || [], cmc: Number(c.cmc) || 0,
                         elo: (c.elo ?? null), type_line: c.type_line || '', mana_cost: c.mana_cost || '',
                         image_normal: c.image_normal || '', image_small: c.image_small || '',
                         ...(c.back_image ? { back_image: c.back_image, back_name: c.back_name || '', back_oracle: c.back_oracle || '' } : {})
@@ -7044,7 +7141,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         function goLivePod() {
             if (!roomCode) { showToast('Create or join a room first', 'error'); return; }
             podActive = true;
-            mnStage = []; mnStageKey = ''; sideboardNames = new Set(); mvOverrides = new Map();
+            mnStage = []; mnStageKey = ''; sideboardNames = new Set(); mvOverrides = new Map(); exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             podSeat = null; podLastPickable = false;
             packDraft = { active: true, format: 'pod-live' };   // makes the rotisserie updateUI() bow out
             podRef = db.ref('pod/' + roomCode);
@@ -7129,7 +7226,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                 if (seen.has(c.name)) return;
                 seen.add(c.name);
                 cardList.push({
-                    name: c.name, colors: c.colors || [], cmc: c.cmc || 0,
+                    name: c.name, colors: c.colors || [], cmc: Number(c.cmc) || 0,
                     elo: (c.elo ?? null), type_line: c.type_line || '', mana_cost: c.mana_cost || '',
                     image_normal: c.image_normal || '', image_small: c.image_small || '',
                     arena: (c.arena === undefined ? null : c.arena),
