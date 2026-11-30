@@ -651,7 +651,9 @@
         .logo h1 {
             font-size: 1rem;
             font-weight: 600;
+            cursor: pointer;
         }
+        .logo h1:hover { color: #4ecdc4; }
         
         .room-info {
             display: flex;
@@ -1903,7 +1905,7 @@
         <div class="main-content" id="mainContent">
             <header>
                 <div class="logo">
-                    <h1>🎴 Cube Draft</h1>
+                    <h1 onclick="goHome()" title="Back to the home screen — leave this room and start fresh">🎴 Cube Draft</h1>
                     <span id="cubeNameHeader" style="color: #888; font-size: 0.78rem; margin-left: 8px;"></span>
                 </div>
                 <div class="hdr-pack" id="hdrPackInfo">
@@ -1934,11 +1936,11 @@
                 <h2>📋 Draft Setup</h2>
 
                 <div class="mode-toggle" id="modeToggle">
-                    <button id="modeRotoBtn" class="active" onclick="setDraftMode('rotisserie')">
+                    <button id="modeRotoBtn" onclick="setDraftMode('rotisserie')">
                         🍢 Rotisserie
                         <span class="mt-sub">Shared pool, multi-player, snake draft one card at a time</span>
                     </button>
-                    <button id="modePackBtn" onclick="setDraftMode('pack')">
+                    <button id="modePackBtn" class="active" onclick="setDraftMode('pack')">
                         📦 Booster Draft
                         <span class="mt-sub">Open a pack, pick, pass and/or burn (multi-/2-player)</span>
                     </button>
@@ -2469,6 +2471,7 @@ Supports:
             }
             
             updatePlayerInputs();
+            setDraftMode('pack');   // booster draft greets you by default
         });
         
         // ---- Direct-join challenge links: skip every menu, land in the lobby.
@@ -2761,6 +2764,22 @@ Supports:
             document.getElementById('mainContent').classList.remove('active');
         }
         
+        // The site name is the escape hatch: back to the landing screen from
+        // anywhere. A clean reload (params stripped) resets every mode safely —
+        // presence and pod-lobby entries clean themselves up via onDisconnect,
+        // and live drafts can be rejoined from the same room code.
+        function goHome() {
+            const inDraft = (packDraft && packDraft.active) || (state && state.phase === 'drafting');
+            if (roomCode && !confirm(inDraft
+                ? 'Head back to the home screen? Live drafts can be rejoined with the same room code; a solo booster draft is lost.'
+                : 'Head back to the home screen?')) return;
+            try {
+                const url = new URL(window.location);
+                url.search = '';
+                window.location.href = url.toString();
+            } catch (e) { window.location.reload(); }
+        }
+
         function copyRoomLink() {
             navigator.clipboard.writeText(window.location.href).then(() => {
                 showToast('Link copied!', 'success');
@@ -5355,11 +5374,13 @@ Respond with ONLY this JSON (no markdown, no extra text):
                 exportBasics[c] = Math.max(0, parseInt(document.getElementById('basic' + c)?.value) || 0);
             });
             renderExport();
+            if (builderActive) renderPoolPanel(lastPoolCards);
         }
         function clearBasics() {
             exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('basic' + c); if (el) el.value = 0; });
             renderExport();
+            if (builderActive) renderPoolPanel(lastPoolCards);
         }
         // Fill the maindeck to 40 with basics, split by the deck's color balance.
         function suggestBasics() {
@@ -5384,6 +5405,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             exportBasics = out;
             ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('basic' + c); if (el) el.value = out[c]; });
             renderExport();
+            if (builderActive) renderPoolPanel(lastPoolCards);
             showToast(`Added ${need} basics — deck is now 40. Tweak the split if you like.`, 'success');
         }
         function renderExport() {
@@ -5569,7 +5591,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             resolveMinneapolisPhase(pd);     // opponent picks + burns recorded + advance
             if (!pd.done) renderPackDraft();
         }
-        let currentDraftMode = 'rotisserie';
+        let currentDraftMode = 'pack';   // booster is the default pane
 
         function setDraftMode(mode) {
             currentDraftMode = mode;
@@ -6383,13 +6405,13 @@ Respond with ONLY this JSON (no markdown, no extra text):
             ['W', 'U', 'B', 'R', 'G'].forEach(c => {
                 exportBasics[c] = Math.max(0, parseInt(document.getElementById('bld' + c)?.value) || 0);
             });
-            updateBuilderPanel();
+            renderPoolPanel(lastPoolCards);   // repaint the deck columns too — basics are cards now
         }
 
         function builderClearBasics() {
             exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
             ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('bld' + c); if (el) el.value = 0; });
-            updateBuilderPanel();
+            renderPoolPanel(lastPoolCards);
         }
 
         // Fill basics to the Karsten count (less any drafted lands). The split
@@ -6428,7 +6450,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             }
             exportBasics = out;
             ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('bld' + c); if (el) el.value = out[c]; });
-            updateBuilderPanel();
+            renderPoolPanel(lastPoolCards);   // repaint the deck columns too — basics are cards now
             showToast(need > 0 ? `${need} basics toward ${n.suggestedLands} mana sources — tweak the split as you like.` : 'Your drafted lands and rocks already cover the suggested sources.', 'success');
         }
 
