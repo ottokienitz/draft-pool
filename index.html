@@ -223,7 +223,7 @@
             right: 16px;
             top: 80px;
             width: 230px;
-            z-index: 50;
+            z-index: 100;   /* peer of the chat panel; pointerdown brings either to front */
             pointer-events: none;
             opacity: 0;
             transition: opacity 0.2s;
@@ -1829,7 +1829,7 @@
         .sideboard-head { font-size: 0.9rem; font-weight: 600; margin-bottom: 10px; }
         .sideboard-body .pool-columns { opacity: 0.85; }
         .reader-reopen {
-            position: fixed; bottom: 60px; left: 20px; z-index: 101;
+            position: fixed; bottom: 112px; right: 20px; z-index: 101;
             background: linear-gradient(135deg, #4ecdc4 0%, #44a08d 100%); color: #07201d;
             font-weight: 700; border: none; border-radius: 22px; padding: 10px 18px;
             cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,0.45); font-size: 0.9rem;
@@ -2572,6 +2572,7 @@ Supports:
             return {
                 name: c.name, colors: c.colors || [], type_line: c.type_line || '',
                 cmc: c.cmc || 0, elo: c.elo ?? null, oracle_text: c.oracle_text || '',
+                mana_cost: c.mana_cost || '',
                 flavor_text: c.flavor_text || '', rarity: c.rarity || '',
                 image_small: c.image_small || '', image_normal: c.image_normal || '',
                 tags: c.tags || [], arena: (c.arena === undefined ? null : c.arena),
@@ -3044,6 +3045,7 @@ Supports:
                         cmc: card.cmc ?? card.details?.cmc ?? 0,
                         elo: elo,
                         oracle_text: card.oracle_text || card.details?.oracle_text || '',
+                        mana_cost: card.mana_cost || card.details?.mana_cost || '',
                         flavor_text: card.flavor_text || card.details?.flavor_text || '',
                         rarity: card.rarity || card.details?.rarity || '',
                         image_small: card.image_small || card.details?.image_small || '',
@@ -3139,6 +3141,7 @@ Supports:
                     cmc: card.cmc || 0,
                     elo: null,  // Scryfall doesn't have ELO
                     oracle_text: card.oracle_text || card.card_faces?.[0]?.oracle_text || '',
+                    mana_cost: card.mana_cost || card.card_faces?.[0]?.mana_cost || '',
                     flavor_text: card.flavor_text || card.card_faces?.[0]?.flavor_text || '',
                     rarity: card.rarity || '',
                     image_small: card.image_uris?.small || card.card_faces?.[0]?.image_uris?.small || '',
@@ -3163,6 +3166,7 @@ Supports:
                             cmc: 0,
                             elo: null,
                             oracle_text: '',
+                            mana_cost: '',
                             flavor_text: '',
                             rarity: '',
                             image_small: '',
@@ -4533,11 +4537,24 @@ Supports:
             }
         });
 
+        // Whichever floating window you touch last sits on top — no more card
+        // reader buried under the chat (they were z-50 vs z-100 before).
+        let zFloatTop = 150;
+
         function initFloatingWindows() {
             initChatDrag();
             initCardReader();
             makePillDraggable(document.getElementById('chatReopen'), 'rotoChatPillPos', showChat);
             makePillDraggable(document.getElementById('readerReopen'), 'rotoReaderPillPos', reopenCardReader);
+            ['cardPreview', 'chatPanel', 'chatReopen', 'readerReopen'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.addEventListener('pointerdown', () => { el.style.zIndex = ++zFloatTop; });
+            });
+            window.addEventListener('resize', () => {
+                clampChat();
+                const p = document.getElementById('cardPreview');
+                if (p && p.style.left) applyReaderPos(parseFloat(p.style.left), parseFloat(p.style.top));
+            });
             // Remember how you like to see your pool
             try {
                 const savedSort = localStorage.getItem('rotoPoolSort');
@@ -5334,7 +5351,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         function openExportModal(cards) {
             exportCards = cards || [];
             if (!exportCards.length) { showToast('Nothing to export yet — draft some cards first.', 'info'); return; }
-            clearBasics();
+            if (!builderActive) clearBasics();   // builder manages its own basics
             setExportFmt('arena');
             document.getElementById('exportModal').style.display = 'flex';
         }
@@ -5363,6 +5380,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         }
 
         function rerenderPackView() {
+            if (builderActive) { updateBuilderPanel(); return; }
             if (podActive) { if (podState) renderPodDraft(); }
             else if (liveActive) { if (liveState) renderLiveDraft(); }
             else if (packDraft && packDraft.active) renderPackDraft();
@@ -5980,6 +5998,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                     sbArea.style.display = 'none';
                 }
             }
+            if (builderActive) updateBuilderPanel();
         }
         function onPoolSortChange() {
             try { localStorage.setItem('rotoPoolSort', document.getElementById('poolSort').value); } catch (e) {}
@@ -6087,7 +6106,8 @@ Respond with ONLY this JSON (no markdown, no extra text):
                 : `<button class="secondary" onclick="exitPackDraft()">Draft Again</button>`;
             document.getElementById('boosterGrid').innerHTML = `<div class="pack-complete" style="grid-column:1/-1;">
                 <h2>🎉 That's a wrap</h2>
-                <div class="pc-sub">Your full pool is on the right. Export it as a deck list${pd.fixedPool ? ', or run the remaining pool back' : ' or run it back'}.</div>
+                <div class="pc-sub">Your full pool is on the right. Build your 40, then export it${pd.fixedPool ? ' — or run the remaining pool back' : ''}.</div>
+                <button onclick="enterDeckBuilder()">🛠 Deck builder</button>
                 <button onclick="exportPackPool()">📤 Export / Copy to Arena</button>
                 ${nextBtn}
                 ${(pd.fixedPool && draftPool) ? '<button class="secondary" onclick="exitPackDraft()" style="margin-left:8px;">Back to Setup</button>' : ''}
@@ -6104,6 +6124,230 @@ Respond with ONLY this JSON (no markdown, no extra text):
             } else {
                 renderBotStatus();
             }
+        }
+
+        /* ============================================================
+           DECK BUILDER — post-draft console in the same window. The pool
+           panel below stays the editing surface (drag between MV columns,
+           deck ↔ sideboard); this console adds live stats, a Karsten-style
+           land suggester, and a decklist that rewrites itself as you build.
+           Land counts follow the limited-deck heuristics Frank Karsten's
+           sources articles formalized: ~17 lands in a 40-card deck, 16 for
+           a lean aggressive curve, 18 for a top-heavy one.
+           ============================================================ */
+        let builderActive = false;
+        let builderFmt = 'arena';
+        let builderReturn = null;
+
+        function builderCards() {
+            if (podActive && podState && podSeat !== null) {
+                const v = derivePod(podState);
+                return (v.pools && v.pools[podSeat] || []).map(podCard);
+            }
+            if (liveActive && liveState) {
+                const v = deriveLive(liveState);
+                return (v.poolBySeat[liveSeat] || []).map(pk => liveCard(pk.card)).filter(Boolean);
+            }
+            if (packDraft && packDraft.pool) return packDraft.pool;
+            return lastPoolCards || [];
+        }
+
+        function enterDeckBuilder() {
+            const cards = builderCards();
+            if (!cards.length) { showToast('Nothing to build with yet.', 'info'); return; }
+            builderActive = true;
+            if (podActive) builderReturn = () => renderPodDraft();
+            else if (liveActive) builderReturn = () => renderLiveDraft();
+            else builderReturn = () => renderPackComplete();
+            renderDeckBuilder();
+            renderPoolPanel(cards);
+        }
+
+        function exitDeckBuilder() {
+            builderActive = false;
+            const back = builderReturn; builderReturn = null;
+            if (back) back();
+        }
+
+        function renderDeckBuilder() {
+            hideMnBar();
+            document.getElementById('packTitle').textContent = '🛠 Deck builder';
+            document.getElementById('packMeta').innerHTML = `<span>Drag cards below between columns and deck ↔ sideboard — the list here rewrites itself as you build.</span>`;
+            document.getElementById('packExportBtn').style.display = 'none';
+            const grid = document.getElementById('boosterGrid');
+            grid.classList.remove('single-row');
+            const stepper = c => `<label title="${BASIC_NAMES[c]}">${({W:'☀️',U:'💧',B:'💀',R:'🔥',G:'🌲'})[c]} <input type="number" min="0" max="30" value="${exportBasics[c] || 0}" id="bld${c}" oninput="onBuilderBasics()"></label>`;
+            grid.innerHTML = `<div style="grid-column:1/-1; text-align:left;">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                    <h2 style="margin:0; font-size:1.05rem;">🛠 Build your 40</h2>
+                    <span class="text-muted" id="bldStats" style="font-size:0.8rem;"></span>
+                    <button class="small secondary" style="margin-left:auto;" onclick="exitDeckBuilder()">← Back to results</button>
+                </div>
+                <div style="display:grid; grid-template-columns:minmax(240px,1fr) minmax(280px,1.2fr); gap:12px; align-items:start;">
+                    <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:12px;">
+                        <div id="bldGuidance" style="font-size:0.84rem; line-height:1.55;"></div>
+                        <div class="export-basics" style="margin-top:10px;">
+                            <span class="eb-title">Basics:</span>
+                            ${['W','U','B','R','G'].map(stepper).join('')}
+                        </div>
+                        <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+                            <button class="small" onclick="builderSuggestLands()">✨ Suggest lands</button>
+                            <button class="small secondary" onclick="builderClearBasics()">Clear basics</button>
+                        </div>
+                        <div id="bldMath" style="font-size:0.8rem; margin-top:10px; color:#9ab;"></div>
+                    </div>
+                    <div>
+                        <div style="display:flex; gap:6px; align-items:center; margin-bottom:6px;">
+                            ${['arena','moxfield','plain'].map(f => `<button class="exp-fmt-btn${f === builderFmt ? ' active' : ''}" data-bfmt="${f}" onclick="setBuilderFmt('${f}')">${f === 'arena' ? 'MTG Arena' : f === 'moxfield' ? 'Moxfield' : 'Plain text'}</button>`).join('')}
+                            <span class="export-count" id="bldCount" style="margin-left:auto;"></span>
+                        </div>
+                        <textarea id="builderExport" readonly spellcheck="false" style="width:100%; min-height:240px; background:#0c0c14; color:#dde; border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:10px; font-family:ui-monospace, monospace; font-size:0.78rem; resize:vertical;"></textarea>
+                        <div style="display:flex; gap:8px; margin-top:8px;">
+                            <button class="export-copy" onclick="copyBuilderExport()">📋 Copy to clipboard</button>
+                            <button class="small secondary" onclick="exportPackPool()">Open export modal</button>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+            updateBuilderPanel();
+        }
+
+        // Mana symbols per color from the printed cost ({G/U} hybrids count both,
+        // {W/P} phyrexian counts W, generic {2}/{X} count nothing). Cards stored
+        // before mana costs existed fall back to card colors, one pip each.
+        function manaPips(c) {
+            const out = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+            const tokens = (c.mana_cost || '').match(/\{[^}]+\}/g);
+            if (tokens && tokens.length) {
+                tokens.forEach(t => { ['W', 'U', 'B', 'R', 'G'].forEach(col => { if (t.includes(col)) out[col]++; }); });
+            } else {
+                (c.colors || []).forEach(col => { if (out[col] !== undefined) out[col]++; });
+            }
+            return out;
+        }
+
+        // Karsten's land-count deduction: cheap draw and mana ramp let you shave
+        // lands. Crude oracle-text sniff, capped so one misread can't distort much.
+        function cheapDrawRampCount(cards) {
+            return cards.filter(c =>
+                !(c.type_line || '').toLowerCase().includes('land') &&
+                (c.cmc || 0) <= 2 &&
+                /draw a card|add \{|create a treasure token/i.test(c.oracle_text || '')
+            ).length;
+        }
+
+        function builderNumbers() {
+            const cards = lastPoolCards || [];
+            const main = cards.filter(c => !sideboardNames.has(c.name));
+            const isLand = c => (c.type_line || '').toLowerCase().includes('land');
+            const spells = main.filter(c => !isLand(c));
+            const landsMain = main.length - spells.length;
+            const avgMV = spells.length ? spells.reduce((a, c) => a + (c.cmc || 0), 0) / spells.length : 0;
+            const cheap = Math.min(6, cheapDrawRampCount(spells));
+            // Frank Karsten's 60-card regression — lands = 19.59 + 1.90·MV − 0.28·cheap —
+            // scaled to a 40-card deck (×2/3). At MV 3.0 this lands on the classic 17;
+            // the folk 16/17/18 rule falls out of it as the rounded special cases.
+            const raw = (40 / 60) * (19.59 + 1.90 * avgMV) - 0.28 * cheap;
+            const suggestedLands = Math.max(15, Math.min(19, Math.round(raw)));
+            return { main, spells: spells.length, landsMain, avgMV, cheap, raw, suggestedLands, spellTarget: 40 - suggestedLands };
+        }
+
+        function updateBuilderPanel() {
+            const ta = document.getElementById('builderExport');
+            if (!ta) { builderActive = false; return; }   // console gone — stand down
+            const n = builderNumbers();
+            const basics = totalBasics();
+            const total = n.spells + n.landsMain + basics;
+            const stats = document.getElementById('bldStats');
+            if (stats) stats.textContent = `${n.spells} spells · ${n.landsMain} drafted land${n.landsMain === 1 ? '' : 's'} · avg MV ${n.avgMV.toFixed(2)}`;
+            const guide = document.getElementById('bldGuidance');
+            if (guide) guide.innerHTML =
+                `Karsten's formula on your deck — avg MV <strong>${n.avgMV.toFixed(2)}</strong>${n.cheap ? `, ${n.cheap} cheap draw/ramp` : ''} — says <strong>${n.suggestedLands} lands</strong> ` +
+                `(${n.raw.toFixed(1)} raw) in a 40-card deck, so aim for <strong>${n.spellTarget} spells</strong>.` +
+                (n.spells > n.spellTarget ? ` You're <strong>${n.spells - n.spellTarget} over</strong>: drag cuts to the sideboard below.` :
+                 n.spells < n.spellTarget ? ` You have room for ${n.spellTarget - n.spells} more spell${n.spellTarget - n.spells === 1 ? '' : 's'}.` : ' Spell count is on target.') +
+                `<div style="margin-top:6px; color:#9ab; font-size:0.76rem;">Splits follow mana symbols, not card colors, and any splash gets at least 3 sources. Arena Bo1's hand smoother favors shaving a land; 17Lands-style data mildly backs 16 there.</div>`;
+            const math = document.getElementById('bldMath');
+            if (math) {
+                const verdict = total === 40 ? ' <strong style="color:#7fe09a;">= 40 ✓</strong>'
+                    : total > 40 ? ` = ${total} — <strong style="color:#ffb0a6;">${total - 40} over, cut spells or basics</strong>`
+                    : ` = ${total} — ${40 - total} short`;
+                math.innerHTML = `${n.spells} spells + ${n.landsMain} drafted lands + ${basics} basics${verdict}`;
+            }
+            const cnt = document.getElementById('bldCount');
+            if (cnt) {
+                const side = (lastPoolCards || []).length - n.main.length;
+                cnt.textContent = `${total} maindeck${side ? ` · ${side} sideboard` : ''}`;
+            }
+            ta.value = buildDeckList(lastPoolCards || [], builderFmt);
+        }
+
+        function onBuilderBasics() {
+            ['W', 'U', 'B', 'R', 'G'].forEach(c => {
+                exportBasics[c] = Math.max(0, parseInt(document.getElementById('bld' + c)?.value) || 0);
+            });
+            updateBuilderPanel();
+        }
+
+        function builderClearBasics() {
+            exportBasics = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+            ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('bld' + c); if (el) el.value = 0; });
+            updateBuilderPanel();
+        }
+
+        // Fill basics to the Karsten count (less any drafted lands). The split
+        // weighs MANA SYMBOLS (a {B}{B} spell pulls twice as hard as a {1}{B}),
+        // largest-remainder so it always sums exactly, then a splash floor:
+        // any color you're casting at all gets at least 3 sources, taken from
+        // the deepest color — Karsten's casting-consistency tables and
+        // Draftmancer-lineage builders both bake in that minimum.
+        function builderSuggestLands() {
+            const n = builderNumbers();
+            const need = Math.max(0, n.suggestedLands - n.landsMain);
+            const counts = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+            n.main.forEach(c => { const p = manaPips(c); ['W', 'U', 'B', 'R', 'G'].forEach(col => { counts[col] += p[col]; }); });
+            const totalPips = Object.values(counts).reduce((a, b) => a + b, 0);
+            const out = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+            if (need > 0) {
+                if (totalPips === 0) out.W = need;
+                else {
+                    const shares = ['W', 'U', 'B', 'R', 'G'].map(c => ({ c, exact: need * counts[c] / totalPips }));
+                    let used = 0;
+                    shares.forEach(s => { s.base = Math.floor(s.exact); s.rem = s.exact - s.base; used += s.base; });
+                    shares.sort((a, b) => b.rem - a.rem);
+                    for (let i = 0; used < need; i = (i + 1) % shares.length) { shares[i].base++; used++; }
+                    shares.forEach(s => { out[s.c] = s.base; });
+                    // Splash floor: lift any cast color below 3 sources, paying from the deepest pile
+                    const FLOOR = 3;
+                    let guard = 20;
+                    while (guard-- > 0) {
+                        const low = ['W', 'U', 'B', 'R', 'G'].find(c => counts[c] > 0 && out[c] > 0 && out[c] < FLOOR);
+                        if (!low) break;
+                        const big = ['W', 'U', 'B', 'R', 'G'].reduce((a, b) => out[a] >= out[b] ? a : b);
+                        if (big === low || out[big] <= FLOOR) break;   // nothing left to raid
+                        out[big]--; out[low]++;
+                    }
+                }
+            }
+            exportBasics = out;
+            ['W', 'U', 'B', 'R', 'G'].forEach(c => { const el = document.getElementById('bld' + c); if (el) el.value = out[c]; });
+            updateBuilderPanel();
+            showToast(need > 0 ? `${need} basics for a ${n.suggestedLands}-land deck — tweak the split as you like.` : 'Your drafted lands already cover the suggested count.', 'success');
+        }
+
+        function setBuilderFmt(f) {
+            builderFmt = f;
+            document.querySelectorAll('[data-bfmt]').forEach(b => b.classList.toggle('active', b.dataset.bfmt === f));
+            updateBuilderPanel();
+        }
+
+        function copyBuilderExport() {
+            const ta = document.getElementById('builderExport');
+            if (!ta) return;
+            const ok = () => showToast('Copied! Paste into Arena → Decks → Import.', 'success');
+            const fb = () => { ta.focus(); ta.select(); try { document.execCommand('copy'); ok(); } catch (e) { showToast('Press Ctrl/Cmd+C to copy', 'info'); } };
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(ok, fb);
+            else fb();
         }
 
         function exportPackPool() {
@@ -6123,6 +6367,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         }
 
         function exitPackDraft() {
+            builderActive = false;
             if (podActive) {
                 const inProgress = podState && podState.setup && podState.setup.started && !derivePod(podState).done;
                 if (inProgress && !confirm('Leave the live pod? You can rejoin from the same room while it\u2019s still going — a bot will NOT take over your seat.')) return;
@@ -6501,7 +6746,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                     seen.add(c.name);
                     cardList.push({
                         name: c.name, colors: c.colors || [], cmc: c.cmc || 0,
-                        elo: (c.elo ?? null), type_line: c.type_line || '',
+                        elo: (c.elo ?? null), type_line: c.type_line || '', mana_cost: c.mana_cost || '',
                         image_normal: c.image_normal || '', image_small: c.image_small || '',
                         ...(c.back_image ? { back_image: c.back_image, back_name: c.back_name || '', back_oracle: c.back_oracle || '' } : {})
                     });
@@ -6610,6 +6855,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         }
 
         function renderLiveDraft() {
+            if (builderActive) { updateBuilderPanel(); return; }
             if (!liveState || !liveState.meta || !liveState.meta.started) { renderLiveLobby(); return; }
             const v = deriveLive(liveState);
             if (v.done) { renderLiveComplete(v); return; }
@@ -6758,7 +7004,8 @@ Respond with ONLY this JSON (no markdown, no extra text):
 
             document.getElementById('boosterGrid').innerHTML = `<div class="pack-complete" style="grid-column:1/-1;">
                 <h2>🎉 Draft complete</h2>
-                <div class="pc-sub">Add basics and build your 40. Both pools are revealed in the panel.${info.on ? ' Play it out, then run the remaining pool back.' : ''}</div>
+                <div class="pc-sub">Build your 40 and export it. Both pools are revealed in the panel.${info.on ? ' Play it out, then run the remaining pool back.' : ''}</div>
+                <button onclick="enterDeckBuilder()">🛠 Deck builder</button>
                 <button onclick="exportPackPool()">📤 Export / Copy to Arena</button>
                 ${nextHtml}
                 <button class="secondary" onclick="exitPackDraft()" style="margin-left:8px;">Leave</button>
@@ -6883,7 +7130,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                 seen.add(c.name);
                 cardList.push({
                     name: c.name, colors: c.colors || [], cmc: c.cmc || 0,
-                    elo: (c.elo ?? null), type_line: c.type_line || '',
+                    elo: (c.elo ?? null), type_line: c.type_line || '', mana_cost: c.mana_cost || '',
                     image_normal: c.image_normal || '', image_small: c.image_small || '',
                     arena: (c.arena === undefined ? null : c.arena),
                     ...(c.back_image ? { back_image: c.back_image, back_name: c.back_name || '', back_oracle: c.back_oracle || '' } : {})
@@ -7116,6 +7363,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
         }
 
         function renderPodDraft() {
+            if (builderActive) { updateBuilderPanel(); return; }
             if (!podState || !podState.setup || !podState.setup.started) { renderPodLobby(); return; }
             const v = derivePod(podState);
             if (v.done) { renderPodComplete(v); return; }
@@ -7215,7 +7463,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
             document.getElementById('boosterGrid').innerHTML = `<div class="pack-complete" style="grid-column:1/-1;">
                 <h2>🎉 That's a wrap</h2>
                 <div class="pc-sub">${podSeat !== null ? 'Your full pool is on the right. Add basics and build your 40, then take it to Arena.' : 'The pod has finished drafting.'}</div>
-                ${podSeat !== null ? `<button onclick="exportPackPool()">📤 Export / Copy to Arena</button>` : ''}
+                ${podSeat !== null ? `<button onclick="enterDeckBuilder()">🛠 Deck builder</button> <button onclick="exportPackPool()">📤 Export / Copy to Arena</button>` : ''}
                 ${v.su.recap ? `<button class="secondary" onclick="renderPodRecap()">📖 Draft recap — all pools</button>` : ''}
                 ${isHost ? `<button onclick="hostStartPod()">➡️ Run it back (new pod)</button>` : ''}
                 <button class="secondary" onclick="exitPackDraft()" style="margin-left:8px;">Leave</button>
